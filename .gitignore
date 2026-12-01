@@ -27,3 +27,4 @@ cmd/sshpiperd/snap/launcher/configentry.txt
 /sshpiperd-webadmin
 
 .idea/
+dy-deploy/
