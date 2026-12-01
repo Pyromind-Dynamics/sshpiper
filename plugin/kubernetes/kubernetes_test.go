@@ -367,3 +367,38 @@ func TestSyncKubectlExecStateRemovesDeletedAndDisabledPipes(t *testing.T) {
 		t.Fatalf("expected updated target pod for kept pipe, got %q", got)
 	}
 }
+
+func TestMaskKeyBody(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"", "****"},
+		{"abc", "****"},
+		{"abcdefgh", "abcd****efgh"},
+		{"AAAAC3NzaC1lZDI1NTE5AAAA", "AAAA****AAAA"},
+	}
+	for _, tc := range tests {
+		if got := maskKeyBody(tc.in); got != tc.want {
+			t.Fatalf("maskKeyBody(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMaskComment(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"ab", "****"},
+		{"abcd", "****"},
+		{"abcde", "***de"},
+		{"abcdef", "****ef"},
+		{"abcdefgh", "ab****gh"},
+		{"will.wangt", "wi******nt"},
+	}
+	for _, tc := range tests {
+		if got := maskComment(tc.in); got != tc.want {
+			t.Fatalf("maskComment(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}

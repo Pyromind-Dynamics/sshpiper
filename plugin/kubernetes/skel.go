@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"os"
 	"regexp"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/tg123/go-htpasswd"
 	"github.com/tg123/sshpiper/libplugin"
 	"github.com/tg123/sshpiper/libplugin/skel"
 	piperv1beta1 "github.com/tg123/sshpiper/plugin/kubernetes/apis/sshpiper/v1beta1"
+	"golang.org/x/crypto/ssh"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -24,9 +26,10 @@ type skelpipeWrapper struct {
 type skelpipeFromWrapper struct {
 	plugin *plugin
 
-	pipe *piperv1beta1.Pipe
-	from *piperv1beta1.FromSpec
-	to   *piperv1beta1.ToSpec
+	pipe      *piperv1beta1.Pipe
+	from      *piperv1beta1.FromSpec
+	to        *piperv1beta1.ToSpec
+	fromIndex int
 }
 
 type skelpipePasswordWrapper struct {
@@ -56,15 +59,44 @@ type skelpipeToPrivateKeyWrapper struct {
 	skelpipeToWrapper
 }
 
+
+const enableToUsernameFromPlusEnv = "ENABLE_TO_USERNAME_FROM_PLUS"
+
+// isPlusUsernameOverrideEnabled reports whether dynamic username override is enabled.
+// Env var ENABLE_TO_USERNAME_FROM_PLUS=true takes precedence, and Pipe annotations are fallback.
+func isPlusUsernameOverrideEnabled(pipe *piperv1beta1.Pipe) bool {
+	if strings.EqualFold(os.Getenv(enableToUsernameFromPlusEnv), "true") {
+		return true
+	}
+
+	anno := pipe.GetAnnotations()
+	return strings.EqualFold(anno["sshpiper.com/to_username_from_plus"], "true") ||
+		strings.EqualFold(anno["to_username_from_plus"], "true")
+}
+
+
+// parseToUsernameFromPlus extracts the user code after '+' when dynamic username override is enabled.
+// If '+' is missing or the right side is empty, caller should keep the default username.
+func parseToUsernameFromPlus(user string) (string, bool) {
+	parts := strings.SplitN(user, "+", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
+
+
 func (s *skelpipeWrapper) From() []skel.SkelPipeFrom {
 	var froms []skel.SkelPipeFrom
-	for _, f := range s.pipe.Spec.From {
-
+	for i, f := range s.pipe.Spec.From {
+		f := f
 		w := &skelpipeFromWrapper{
-			plugin: s.plugin,
-			pipe:   s.pipe,
-			from:   &f,
-			to:     &s.pipe.Spec.To,
+			plugin:    s.plugin,
+			pipe:      s.pipe,
+			from:      &f,
+			to:        &s.pipe.Spec.To,
+			fromIndex: i,
 		}
 
 		if f.AuthorizedKeysData != "" || f.AuthorizedKeysFile != "" || f.AuthorizedKeysSecret.Name != "" {
@@ -126,6 +158,12 @@ func (s *skelpipeFromWrapper) MatchConn(conn libplugin.ConnMetadata) (skel.SkelP
 	}
 
 	if matched {
+        if isPlusUsernameOverrideEnabled(s.pipe) && !s.from.UsernameRegexMatch {
+			if plusUsername, ok := parseToUsernameFromPlus(user); ok {
+				targetuser = plusUsername
+			}
+		}
+
 		toWrapper := skelpipeToWrapper{
 			plugin:   s.plugin,
 			pipe:     s.pipe,
@@ -177,7 +215,16 @@ func (s *skelpipePasswordWrapper) TestPassword(conn libplugin.ConnMetadata, pass
 		}
 	}
 
+	if pwdmatched {
+		log.Infof("ssh auth succeeded method=password username=%q from_index=%d key_index=%d", conn.User(), s.fromIndex, -1)
+	}
+
 	return pwdmatched, nil // yaml do not test input password
+}
+
+func (s *skelpipePublicKeyWrapper) OnAuthorizedKeyMatch(conn libplugin.ConnMetadata, keyIndex int, pub ssh.PublicKey, comment string) {
+	log.Infof("ssh auth succeeded method=publickey username=%q from_index=%d key_index=%d key=%q comment=%q",
+		conn.User(), s.fromIndex, keyIndex, maskKeyBody(authorizedKeyBody(pub)), maskComment(comment))
 }
 
 func (s *skelpipePublicKeyWrapper) AuthorizedKeys(conn libplugin.ConnMetadata) ([]byte, error) {
@@ -300,6 +347,36 @@ func loadStringAndFile(base64orraw string, filepath string) ([][]byte, error) {
 	}
 
 	return all, nil
+}
+
+func authorizedKeyBody(pub ssh.PublicKey) string {
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return line
+	}
+	return fields[1]
+}
+
+func maskKeyBody(s string) string {
+	if len(s) < 8 {
+		return "****"
+	}
+	return s[:4] + "****" + s[len(s)-4:]
+}
+
+func maskComment(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if n >= 8 {
+		return s[:2] + strings.Repeat("*", n-4) + s[n-2:]
+	}
+	if n > 4 {
+		return strings.Repeat("*", n-2) + s[n-2:]
+	}
+	return "****"
 }
 
 func (p *plugin) listPipe(_ libplugin.ConnMetadata) ([]skel.SkelPipe, error) {
