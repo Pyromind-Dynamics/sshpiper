@@ -49,6 +49,11 @@ type SkelPipeFromPublicKey interface {
 	TrustedUserCAKeys(conn libplugin.ConnMetadata) ([]byte, error)
 }
 
+// SkelPipeFromPublicKeyMatchHook is optional. Plugins may log the matched authorized key.
+type SkelPipeFromPublicKeyMatchHook interface {
+	OnAuthorizedKeyMatch(conn libplugin.ConnMetadata, keyIndex int, pub ssh.PublicKey, comment string)
+}
+
 type SkelPipeTo interface {
 	Host(conn libplugin.ConnMetadata) string
 	User(conn libplugin.ConnMetadata) string
@@ -234,16 +239,22 @@ func (p *SkelPlugin) PublicKeyCallback(conn libplugin.ConnMetadata, publicKey []
 			}
 
 			var authedPubkey ssh.PublicKey
+			var comment string
+			keyIndex := 0
 			for len(rest) > 0 {
-				authedPubkey, _, _, rest, err = ssh.ParseAuthorizedKey(rest)
+				authedPubkey, comment, _, rest, err = ssh.ParseAuthorizedKey(rest)
 				if err != nil {
 					return false, err
 				}
 
 				if subtle.ConstantTimeCompare(authedPubkey.Marshal(), publicKey) == 1 {
+					if hook, ok := from.(SkelPipeFromPublicKeyMatchHook); ok {
+						hook.OnAuthorizedKeyMatch(conn, keyIndex, authedPubkey, comment)
+					}
 					verified = true
 					break
 				}
+				keyIndex++
 			}
 		}
 
